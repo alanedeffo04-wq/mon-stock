@@ -11,6 +11,7 @@ const Layout = {
     { key: 'categories', label: 'Catégories',      icon: 'tags',             href: 'categories.html' },
     { key: 'stock-in',   label: 'Entrées de stock', icon: 'arrow-down-to-line', href: 'stock-in.html' },
     { key: 'stock-out',  label: 'Sorties de stock', icon: 'arrow-up-from-line', href: 'stock-out.html' },
+    { key: 'sales',      label: 'Ventes',           icon: 'shopping-cart',    href: 'sales.html' },
     { key: 'alerts',     label: 'Alertes',         icon: 'bell-ring',        href: 'alerts.html' },
     { key: 'history',    label: 'Historique',      icon: 'history',          href: 'history.html' },
     { key: 'reports',    label: 'Rapports',        icon: 'bar-chart-3',      href: 'reports.html' },

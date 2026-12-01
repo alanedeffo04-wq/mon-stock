@@ -18,6 +18,7 @@
       </div>
       <div class="page-actions">
         <a class="btn btn-secondary" href="stock-out.html"><i data-lucide="arrow-up-from-line"></i> Sortie</a>
+        <a class="btn btn-secondary" href="sales.html"><i data-lucide="shopping-cart"></i> Vente</a>
         <a class="btn btn-primary" href="stock-in.html"><i data-lucide="arrow-down-to-line"></i> Entrée</a>
       </div>
     </div>

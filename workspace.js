@@ -5,6 +5,7 @@
     products: { key: 'products', title: 'Produits', subtitle: 'Gérez votre catalogue et les niveaux de stock.' },
     'stock-in': { key: 'stock-in', title: 'Entrée de stock', subtitle: 'Enregistrez une réception ou un retour.' },
     'stock-out': { key: 'stock-out', title: 'Sortie de stock', subtitle: 'Enregistrez une vente, une perte ou un retrait.' },
+    sales: { key: 'sales', title: 'Ventes', subtitle: 'Enregistrez une vente et consultez son impact estimé.' },
     alerts: { key: 'alerts', title: 'Alertes de stock', subtitle: 'Repérez rapidement les produits à réapprovisionner.' },
     history: { key: 'history', title: 'Historique des mouvements', subtitle: 'Consultez et exportez les mouvements récents.' },
     reports: { key: 'reports', title: 'Rapports', subtitle: 'Un aperçu clair de votre stock et de son activité.' },
@@ -400,10 +401,13 @@
 
   async function renderMovement() {
     const incoming = page === 'stock-in';
-    const title = incoming ? 'Entrée de stock' : 'Sortie de stock';
+    const isSalesPage = page === 'sales';
+    const title = incoming ? 'Entrée de stock' : isSalesPage ? 'Enregistrer une vente' : 'Sortie de stock';
     const reasons = incoming
       ? [['purchase', 'Achat / réception'], ['return', 'Retour client'], ['initial', 'Stock initial'], ['adjustment', 'Ajustement']]
-      : [['sale', 'Vente'], ['damaged', 'Produit endommagé'], ['loss', 'Perte'], ['personal', 'Retrait personnel'], ['adjustment', 'Ajustement']];
+      : isSalesPage
+        ? [['sale', 'Vente']]
+        : [['sale', 'Vente'], ['damaged', 'Produit endommagé'], ['loss', 'Perte'], ['personal', 'Retrait personnel'], ['adjustment', 'Ajustement']];
     content.innerHTML = `${header()}
       <div class="grid grid-main">
         <section class="card">
@@ -418,6 +422,9 @@
               <label for="movement-quantity">Quantité</label>
               <input class="input" id="movement-quantity" type="number" min="1" step="1" required>
             </div>
+            <div class="form-group hidden" id="sale-summary">
+              <p class="hint" id="sale-summary-text"></p>
+            </div>
             <div class="form-group">
               <label for="movement-reason">Motif</label>
               <select class="select" id="movement-reason" required>${reasons.map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select>
@@ -430,21 +437,33 @@
               <label for="movement-note">Note <span class="optional">(facultatif)</span></label>
               <textarea class="textarea" id="movement-note" maxlength="500"></textarea>
             </div>
-            <button class="btn ${incoming ? 'btn-primary' : 'btn-danger'} btn-block" id="save-movement" type="submit">Enregistrer ${incoming ? 'l’entrée' : 'la sortie'}</button>
+            <button class="btn ${incoming ? 'btn-primary' : 'btn-danger'} btn-block" id="save-movement" type="submit">Enregistrer ${incoming ? 'l’entrée' : isSalesPage ? 'la vente' : 'la sortie'}</button>
           </form>
         </section>
         <aside class="card">
           <h3>À savoir</h3>
           <p class="text-muted mt-16">${incoming
             ? 'La quantité sera ajoutée au stock du produit sélectionné.'
-            : 'Une sortie supérieure au stock disponible est refusée.'}</p>
+            : isSalesPage
+              ? 'Une vente diminue le stock. Le prix et la date sont enregistrés par la fonction de vente.'
+              : 'Une sortie supérieure au stock disponible est refusée.'}</p>
           <p class="mt-24"><a href="history.html">Consulter l’historique</a></p>
         </aside>
-      </div>`;
+      </div>
+      ${isSalesPage ? `<section class="card mt-16">
+        <div class="card-header">
+          <h2>Ventes récentes</h2>
+          <a class="btn btn-ghost btn-sm" href="history.html">Historique complet</a>
+        </div>
+        <div id="sales-history">${UI.loadingBlock()}</div>
+      </section>` : ''}`;
     try {
       const products = await getProducts();
       const select = document.getElementById('movement-product');
+      const quantityInput = document.getElementById('movement-quantity');
       const reasonSelect = document.getElementById('movement-reason');
+      const saleSummary = document.getElementById('sale-summary');
+      const saleSummaryText = document.getElementById('sale-summary-text');
       select.innerHTML = `<option value="">Choisir un produit</option>${products.map((product) =>
         `<option value="${esc(product.id)}">${esc(product.name)} — ${Utils.formatNumber(product.quantity)} en stock</option>`
       ).join('')}`;
@@ -454,8 +473,25 @@
       const refreshProductFields = () => {
         const product = products.find((item) => item.id === select.value);
         quantityText.textContent = product ? `Stock actuel : ${Utils.formatNumber(product.quantity)}` : '';
+        const saleMode = !incoming && (isSalesPage || reasonSelect.value === 'sale');
+        saleSummary.classList.toggle('hidden', !saleMode);
+        if (!saleMode) return;
+        if (!product) {
+          saleSummaryText.textContent = 'Sélectionnez un produit pour afficher le montant estimé.';
+          return;
+        }
+        if (!hasSalePrice(product)) {
+          saleSummaryText.textContent = 'Prix de vente non renseigné sur ce produit : modifiez sa fiche avant la vente.';
+          return;
+        }
+        const amount = Number(quantityInput.value) || 0;
+        const salePrice = Number(product.sale_price);
+        const unitCost = Number(product.purchase_price) || 0;
+        saleSummaryText.textContent = `Prix unitaire : ${Utils.formatMoney(salePrice, currency)} · Total estimé : ${Utils.formatMoney(salePrice * amount, currency)} · Bénéfice brut estimé : ${Utils.formatMoney((salePrice - unitCost) * amount, currency)}`;
       };
       select.addEventListener('change', refreshProductFields);
+      quantityInput.addEventListener('input', refreshProductFields);
+      reasonSelect.addEventListener('change', refreshProductFields);
       refreshProductFields();
       if (!products.length) {
         select.disabled = true;
@@ -472,6 +508,9 @@
         const note = document.getElementById('movement-note').value.trim();
         if (!product) return UI.warning('Sélectionnez un produit.');
         if (!Number.isInteger(amount) || amount <= 0) return UI.warning('La quantité doit être un nombre entier positif.');
+        if (!incoming && reason === 'sale' && !hasSalePrice(product)) {
+          return UI.warning('Renseignez d’abord le prix de vente dans la fiche produit.');
+        }
         const button = document.getElementById('save-movement');
         UI.setLoading(button, true, 'Enregistrement...');
         try {
@@ -484,7 +523,7 @@
           if (incoming) args.p_supplier = supplier || null;
           const { error } = await db.rpc(incoming ? 'register_stock_in' : 'register_stock_out', args);
           if (error) throw error;
-          UI.success(`${incoming ? 'Entrée' : 'Sortie'} enregistrée.`);
+          UI.success(`${incoming ? 'Entrée' : isSalesPage ? 'Vente' : 'Sortie'} enregistrée.`);
           document.getElementById('movement-form').reset();
           await renderMovement();
         } catch (error) {
@@ -492,6 +531,7 @@
           UI.setLoading(button, false);
         }
       });
+      if (isSalesPage) await renderSalesHistory();
     } catch (error) {
       UI.showError(error);
     }
@@ -563,6 +603,22 @@
           <td>${Utils.formatDateTime(movement.created_at)}</td>
         </tr>`;
       }).join('')}</tbody></table></div>`;
+  }
+
+  async function renderSalesHistory() {
+    const box = document.getElementById('sales-history');
+    const movements = await getMovements({ limit: 500 });
+    const sales = movements
+      .filter((movement) => movement.movement_type === 'out' && movement.reason === 'sale')
+      .slice(0, 10);
+    box.innerHTML = sales.length
+      ? movementTable(sales)
+      : UI.emptyState({
+        icon: 'shopping-cart',
+        title: 'Aucune vente enregistrée',
+        text: 'Les ventes réussies apparaîtront ici avec leur date et leur bénéfice.',
+      });
+    UI.icons();
   }
 
   async function renderHistory() {
@@ -748,6 +804,7 @@
     products: renderProducts,
     'stock-in': renderMovement,
     'stock-out': renderMovement,
+    sales: renderMovement,
     alerts: renderAlerts,
     history: renderHistory,
     reports: renderReports,
