@@ -5,7 +5,7 @@
     products: { key: 'products', title: 'Produits', subtitle: 'Gérez votre catalogue et les niveaux de stock.' },
     'stock-in': { key: 'stock-in', title: 'Entrée de stock', subtitle: 'Enregistrez une réception ou un retour.' },
     'stock-out': { key: 'stock-out', title: 'Sortie de stock', subtitle: 'Enregistrez une vente, une perte ou un retrait.' },
-    sales: { key: 'sales', title: 'Ventes', subtitle: 'Enregistrez une vente et consultez son impact estimé.' },
+    sales: { key: 'sales', title: 'Ventes', subtitle: 'Suivez vos performances et consultez le classement de vos produits.' },
     alerts: { key: 'alerts', title: 'Alertes de stock', subtitle: 'Repérez rapidement les produits à réapprovisionner.' },
     history: { key: 'history', title: 'Historique des mouvements', subtitle: 'Consultez et exportez les mouvements récents.' },
     reports: { key: 'reports', title: 'Rapports', subtitle: 'Un aperçu clair de votre stock et de son activité.' },
@@ -409,6 +409,29 @@
         ? [['sale', 'Vente']]
         : [['sale', 'Vente'], ['damaged', 'Produit endommagé'], ['loss', 'Perte'], ['personal', 'Retrait personnel'], ['adjustment', 'Ajustement']];
     content.innerHTML = `${header()}
+      ${isSalesPage ? `<section class="card sales-dashboard">
+        <div class="card-header">
+          <div><h2>Tableau de bord des ventes</h2><p class="hint">Bénéfices calculés sur les ventes dont les prix sont enregistrés; classements basés sur les quantités.</p></div>
+          <label class="sr-only" for="sales-period">Période des ventes</label>
+          <select class="select sales-period" id="sales-period">
+            <option value="7">7 derniers jours</option>
+            <option value="30" selected>30 derniers jours</option>
+            <option value="90">90 derniers jours</option>
+            <option value="all">Depuis le début</option>
+          </select>
+        </div>
+        <div class="grid grid-4 sales-stats" id="sales-stats">${UI.loadingBlock()}</div>
+        <div class="grid grid-2 sales-rankings">
+          <section class="sales-ranking">
+            <h3>Produits les plus vendus</h3>
+            <div id="top-selling">${UI.loadingBlock()}</div>
+          </section>
+          <section class="sales-ranking">
+            <h3>Produits les moins vendus</h3>
+            <div id="least-selling">${UI.loadingBlock()}</div>
+          </section>
+        </div>
+      </section>` : ''}
       <div class="grid grid-main">
         <section class="card">
           <div class="card-header"><h2>${title}</h2></div>
@@ -459,6 +482,13 @@
       </section>` : ''}`;
     try {
       const products = await getProducts();
+      if (isSalesPage) {
+        const periodSelect = document.getElementById('sales-period');
+        periodSelect.addEventListener('change', () => {
+          renderSalesDashboard(products).catch(showSalesDashboardError);
+        });
+        await renderSalesDashboard(products).catch(showSalesDashboardError);
+      }
       const select = document.getElementById('movement-product');
       const quantityInput = document.getElementById('movement-quantity');
       const reasonSelect = document.getElementById('movement-reason');
@@ -619,6 +649,116 @@
         text: 'Les ventes réussies apparaîtront ici avec leur date et leur bénéfice.',
       });
     UI.icons();
+  }
+
+  async function renderSalesDashboard(products) {
+    const period = document.getElementById('sales-period').value;
+    const days = period === 'all' ? null : Number(period);
+    const from = days ? Utils.daysAgo(days - 1).toISOString() : null;
+    const sales = [];
+    const pageSize = 1000;
+
+    for (let offset = 0; ; offset += pageSize) {
+      let query = db.from('stock_movements')
+        .select('product_id, product_name, quantity, unit_sale_price, unit_cost_price, created_at')
+        .eq('store_id', store.id)
+        .eq('movement_type', 'out')
+        .eq('reason', 'sale')
+        .order('created_at', { ascending: false })
+        .range(offset, offset + pageSize - 1);
+      if (from) query = query.gte('created_at', from);
+      const { data, error } = await query;
+      if (error) throw error;
+      const rows = data || [];
+      sales.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+
+    const totals = sales.reduce((summary, movement) => {
+      const quantity = Number(movement.quantity) || 0;
+      summary.units += quantity;
+      summary.transactions += 1;
+      if (movement.unit_sale_price != null) {
+        summary.revenue += Number(movement.unit_sale_price) * quantity;
+      }
+      if (movement.unit_sale_price != null && movement.unit_cost_price != null) {
+        summary.profit += (Number(movement.unit_sale_price) - Number(movement.unit_cost_price)) * quantity;
+      }
+      return summary;
+    }, { units: 0, transactions: 0, revenue: 0, profit: 0 });
+
+    const rankedProducts = new Map(products.map((product) => [product.id, {
+      id: product.id,
+      name: product.name,
+      quantity: 0,
+      revenue: 0,
+      profit: 0,
+    }]));
+    sales.forEach((movement) => {
+      const id = movement.product_id || `name:${movement.product_name || 'Produit'}`;
+      if (!rankedProducts.has(id)) {
+        rankedProducts.set(id, {
+          id,
+          name: movement.product_name || 'Produit',
+          quantity: 0,
+          revenue: 0,
+          profit: 0,
+        });
+      }
+      const product = rankedProducts.get(id);
+      const quantity = Number(movement.quantity) || 0;
+      product.quantity += quantity;
+      if (movement.unit_sale_price != null) product.revenue += Number(movement.unit_sale_price) * quantity;
+      if (movement.unit_sale_price != null && movement.unit_cost_price != null) {
+        product.profit += (Number(movement.unit_sale_price) - Number(movement.unit_cost_price)) * quantity;
+      }
+    });
+
+    const allRanked = Array.from(rankedProducts.values());
+    const topProducts = allRanked.filter((product) => product.quantity > 0)
+      .sort((a, b) => b.quantity - a.quantity || b.profit - a.profit || a.name.localeCompare(b.name, 'fr'))
+      .slice(0, 5);
+    const leastProducts = allRanked
+      .sort((a, b) => a.quantity - b.quantity || a.name.localeCompare(b.name, 'fr'))
+      .slice(0, 5);
+
+    document.getElementById('sales-stats').innerHTML = `
+      ${salesStat('wallet', 'Chiffre d’affaires', Utils.formatMoney(totals.revenue, currency))}
+      ${salesStat('trending-up', 'Bénéfice réalisé', Utils.formatMoney(totals.profit, currency), 'ok')}
+      ${salesStat('boxes', 'Unités vendues', Utils.formatNumber(totals.units))}
+      ${salesStat('receipt', 'Opérations de vente', Utils.formatNumber(totals.transactions))}`;
+    document.getElementById('top-selling').innerHTML = salesRankingTable(topProducts);
+    document.getElementById('least-selling').innerHTML = salesRankingTable(leastProducts);
+    UI.icons();
+  }
+
+  function showSalesDashboardError(error) {
+    ['sales-stats', 'top-selling', 'least-selling'].forEach((id) => {
+      const target = document.getElementById(id);
+      if (target) target.innerHTML = '<p class="text-muted">Ces données sont temporairement indisponibles.</p>';
+    });
+    UI.showError(error);
+  }
+
+  function salesStat(icon, label, value, tone = '') {
+    return `<div class="card stat-card">
+      <div class="stat-icon ${tone}"><i data-lucide="${icon}"></i></div>
+      <div><div class="stat-label">${label}</div><div class="stat-value">${value}</div></div>
+    </div>`;
+  }
+
+  function salesRankingTable(products) {
+    if (!products.length) {
+      return UI.emptyState({ icon: 'shopping-cart', title: 'Aucune vente', text: 'Les classements apparaîtront après vos premières ventes.' });
+    }
+    return `<div class="table-wrap"><table class="table">
+      <thead><tr><th>Produit</th><th>Unités</th><th>Chiffre d’affaires</th><th>Bénéfice</th></tr></thead>
+      <tbody>${products.map((product) => `<tr>
+        <td><strong>${esc(product.name)}</strong></td>
+        <td>${Utils.formatNumber(product.quantity)}</td>
+        <td>${Utils.formatMoney(product.revenue, currency)}</td>
+        <td>${Utils.formatMoney(product.profit, currency)}</td>
+      </tr>`).join('')}</tbody></table></div>`;
   }
 
   async function renderHistory() {
