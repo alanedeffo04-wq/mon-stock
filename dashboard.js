@@ -68,14 +68,15 @@
         .eq('store_id', store.id);
       if (e1) throw e1;
 
-      const { data: recentSales, error: e2 } = await db
+      const { data: sales, error: salesError } = await db
         .from('stock_movements')
-        .select('quantity, unit_sale_price, unit_cost_price')
+        .select('quantity, unit_sale_price, unit_cost_price, created_at')
         .eq('store_id', store.id)
         .eq('movement_type', 'out')
         .eq('reason', 'sale')
-        .gte('created_at', Utils.daysAgo(29).toISOString());
-      if (e2) throw e2;
+        .not('unit_sale_price', 'is', null)
+        .not('unit_cost_price', 'is', null);
+      if (salesError) throw salesError;
 
       const productRows = products || [];
       const totalProducts = productRows.length;
@@ -85,7 +86,7 @@
       const resaleValue = pricedProducts.reduce((s, p) => s + (Number(p.quantity) || 0) * (Number(p.sale_price) || 0), 0);
       const potentialProfit = pricedProducts.reduce((s, p) =>
         s + (Number(p.quantity) || 0) * ((Number(p.sale_price) || 0) - (Number(p.purchase_price) || 0)), 0);
-      const realizedProfit = (recentSales || []).reduce((sum, movement) => {
+      const realizedProfit = (sales || []).reduce((sum, movement) => {
         if (movement.unit_sale_price == null || movement.unit_cost_price == null) return sum;
         return sum + (Number(movement.quantity) || 0) *
           (Number(movement.unit_sale_price) - Number(movement.unit_cost_price));
@@ -98,7 +99,7 @@
         ${statCard('wallet', 'Valeur du stock (achat)', Utils.formatMoney(stockValue, cur), 'ok')}
         ${statCard('shopping-cart', 'Valeur de vente estimée', pricedProducts.length ? Utils.formatMoney(resaleValue, cur) : 'À renseigner')}
         ${statCard('trending-up', 'Bénéfice potentiel du stock', pricedProducts.length ? Utils.formatMoney(potentialProfit, cur) : 'À renseigner', 'ok')}
-        ${statCard('circle-dollar-sign', 'Bénéfice réalisé (30 jours)', Utils.formatMoney(realizedProfit, cur), 'ok')}
+        ${statCard('circle-dollar-sign', 'Bénéfice réalisé', Utils.formatMoney(realizedProfit, store.currency), 'ok')}
         ${statCard('triangle-alert', 'Stock faible / rupture', Utils.formatNumber(alerts.length), 'warn')}`;
       const unpricedCount = totalProducts - pricedProducts.length;
       document.getElementById('pricing-note').textContent = unpricedCount
