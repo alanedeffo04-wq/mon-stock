@@ -10,6 +10,7 @@
   const content = document.getElementById('content');
 
   content.innerHTML = `
+    <div class="dashboard-page">
     <div class="page-header">
       <div>
         <h1>Vue d'ensemble</h1>
@@ -21,10 +22,10 @@
       </div>
     </div>
 
-    <div class="grid grid-4" id="stats">${UI.loadingBlock()}</div>
-    <p class="hint" id="pricing-note"></p>
+    <div class="grid grid-4 dashboard-stats" id="stats">${UI.loadingBlock()}</div>
+    <p class="hint dashboard-pricing-note" id="pricing-note"></p>
 
-    <div class="grid grid-main mt-16">
+    <div class="grid grid-main mt-16 dashboard-panels">
       <div class="card">
         <div class="card-header">
           <h3>Mouvements de stock</h3>
@@ -45,12 +46,13 @@
       </div>
     </div>
 
-    <div class="card mt-16">
+    <div class="card mt-16 dashboard-recent">
       <div class="card-header">
         <h3>Derniers mouvements</h3>
         <a href="history.html" class="btn btn-ghost btn-sm">Historique</a>
       </div>
       <div id="recent">${UI.loadingBlock()}</div>
+    </div>
     </div>`;
   UI.icons();
 

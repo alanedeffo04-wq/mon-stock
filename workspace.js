@@ -189,8 +189,8 @@
         <div class="form-row">
           <div class="form-group">
             <label for="product-quantity">Stock actuel</label>
-            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" ${editing ? 'disabled' : 'required'}>
-            <p class="hint">${editing ? 'Utilisez une entrée ou une sortie pour modifier le stock.' : 'Le stock initial sera ajouté à l’historique.'}</p>
+            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" required>
+            <p class="hint">${editing ? 'Une modification sera enregistrée comme un ajustement de stock.' : 'Le stock initial sera ajouté à l’historique.'}</p>
           </div>
           <div class="form-group">
             <label for="product-threshold">Seuil d’alerte</label>
@@ -243,7 +243,7 @@
       const salePrice = Number(saleInput.value);
       if (!name || name.length > 120) return UI.warning('Saisissez un nom de produit valide.');
       if (!Number.isInteger(threshold) || threshold < 0 ||
-          (!editing && (!Number.isInteger(quantity) || quantity < 0)) ||
+          !Number.isInteger(quantity) || quantity < 0 ||
           !Number.isFinite(cost) || cost < 0 ||
           !Number.isFinite(salePrice) || salePrice < 0) {
         return UI.warning('Vérifiez le seuil, les quantités et les prix saisis.');
@@ -261,10 +261,41 @@
           sale_price: salePrice,
         };
         if (editing) {
-          const { data, error } = await db.from('products').update(values)
-            .eq('id', product.id).eq('store_id', store.id).select('id').maybeSingle();
+          const previousQuantity = Number(product.quantity) || 0;
+          const { data, error } = await db.from('products').update({ ...values, quantity })
+            .eq('id', product.id).eq('store_id', store.id).eq('quantity', previousQuantity)
+            .select('id').maybeSingle();
           if (error) throw error;
           if (!data) throw new Error('Le produit est introuvable ou vous ne pouvez pas le modifier.');
+          if (quantity !== previousQuantity) {
+            const movement = {
+              store_id: store.id,
+              user_id: session.user.id,
+              product_name: name,
+              movement_type: quantity > previousQuantity ? 'in' : 'out',
+              quantity: Math.abs(quantity - previousQuantity),
+              reason: 'adjustment',
+            };
+            const { error: movementError } = await db.from('stock_movements').insert(movement);
+            if (movementError) {
+              const { data: rolledBack, error: rollbackError } = await db.from('products')
+                .update({
+                  name: product.name,
+                  sku: product.sku,
+                  category_id: product.category_id,
+                  alert_threshold: product.alert_threshold,
+                  purchase_price: product.purchase_price,
+                  sale_price: product.sale_price,
+                  quantity: previousQuantity,
+                })
+                .eq('id', product.id).eq('store_id', store.id).eq('quantity', quantity)
+                .select('id').maybeSingle();
+              if (rollbackError || !rolledBack) {
+                throw new Error(`L’ajustement n’a pas été enregistré et la quantité n’a pas pu être rétablie. Détail : ${movementError.message}`);
+              }
+              throw movementError;
+            }
+          }
         } else {
           const { data: created, error } = await db.from('products')
             .insert({ ...values, store_id: store.id, quantity })
