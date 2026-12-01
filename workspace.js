@@ -189,9 +189,9 @@
         <div class="form-row">
           <div class="form-group">
             <label for="product-quantity">${editing ? 'Stock actuel' : 'Stock initial'}</label>
-            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" ${editing ? 'readonly' : 'required'}>
+            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" required>
             ${editing
-              ? `<p class="hint">Le stock se modifie avec une entrée ou une sortie.</p><a href="stock-in.html?product=${encodeURIComponent(product.id)}">Enregistrer une entrée de stock</a>`
+              ? `<p class="hint">La modification sera enregistrée comme un ajustement de stock.</p><a href="stock-in.html?product=${encodeURIComponent(product.id)}">Enregistrer une entrée de stock</a>`
               : '<p class="hint">Le stock initial sera enregistré dans l’historique.</p>'}
           </div>
           <div class="form-group">
@@ -239,13 +239,13 @@
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const name = nameInput.value.trim();
-      const initialQuantity = Number(el.querySelector('#product-quantity').value);
+      const newQty = Number(el.querySelector('#product-quantity').value);
       const threshold = Number(el.querySelector('#product-threshold').value);
       const cost = Number(costInput.value);
       const salePrice = Number(saleInput.value);
       if (!name || name.length > 120) return UI.warning('Saisissez un nom de produit valide.');
       if (!Number.isInteger(threshold) || threshold < 0 ||
-          !Number.isInteger(initialQuantity) || initialQuantity < 0 ||
+          !Number.isInteger(newQty) || newQty < 0 ||
           !Number.isFinite(cost) || cost < 0 ||
           !Number.isFinite(salePrice) || salePrice < 0) {
         return UI.warning('Vérifiez le seuil, les quantités et les prix saisis.');
@@ -253,6 +253,7 @@
 
       const button = el.querySelector('#save-product');
       UI.setLoading(button, true, 'Enregistrement...');
+      let productUpdated = false;
       try {
         const values = {
           name,
@@ -263,12 +264,31 @@
           sale_price: salePrice,
         };
         if (editing) {
-          const previousQuantity = Number(product.quantity) || 0;
+          const oldQty = Number(product.quantity) || 0;
           const { data, error } = await db.from('products').update(values)
-            .eq('id', product.id).eq('store_id', store.id).eq('quantity', previousQuantity)
+            .eq('id', product.id).eq('store_id', store.id).eq('quantity', oldQty)
             .select('id').maybeSingle();
           if (error) throw error;
           if (!data) throw new Error('Le produit est introuvable ou vous ne pouvez pas le modifier.');
+          productUpdated = true;
+          if (newQty > oldQty) {
+            const { error: movementError } = await db.rpc('register_stock_in', {
+              p_product_id: product.id,
+              p_quantity: newQty - oldQty,
+              p_reason: 'adjustment',
+              p_supplier: null,
+              p_note: 'Ajustement depuis la fiche produit',
+            });
+            if (movementError) throw movementError;
+          } else if (newQty < oldQty) {
+            const { error: movementError } = await db.rpc('register_stock_out', {
+              p_product_id: product.id,
+              p_quantity: oldQty - newQty,
+              p_reason: 'adjustment',
+              p_note: 'Ajustement depuis la fiche produit',
+            });
+            if (movementError) throw movementError;
+          }
         } else {
           const { data: created, error } = await db.from('products')
             .insert({ ...values, store_id: store.id })
@@ -276,10 +296,10 @@
           if (error) throw error;
           if (!created) throw new Error('Le produit n’a pas pu être créé.');
 
-          if (initialQuantity > 0) {
+          if (newQty > 0) {
             const { error: movementError } = await db.rpc('register_stock_in', {
               p_product_id: created.id,
-              p_quantity: initialQuantity,
+              p_quantity: newQty,
               p_reason: 'initial',
               p_supplier: null,
               p_note: null,
@@ -296,11 +316,17 @@
           }
         }
         close();
-        UI.success(editing ? 'Produit modifié.' : initialQuantity > 0 ? 'Produit ajouté avec son stock initial.' : 'Produit ajouté.');
+        UI.success(editing
+          ? newQty !== Number(product.quantity) ? 'Produit et stock modifiés.' : 'Produit modifié.'
+          : newQty > 0 ? 'Produit ajouté avec son stock initial.' : 'Produit ajouté.');
         await reload();
       } catch (error) {
         UI.setLoading(button, false);
         UI.showError(error);
+        if (productUpdated) {
+          close();
+          await reload();
+        }
       }
     });
   }
