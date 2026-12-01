@@ -188,9 +188,11 @@
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label for="product-quantity">Stock actuel</label>
-            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" required>
-            <p class="hint">${editing ? 'Une modification sera enregistrée comme un ajustement de stock.' : 'Le stock initial sera ajouté à l’historique.'}</p>
+            <label for="product-quantity">${editing ? 'Stock actuel' : 'Stock initial'}</label>
+            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" ${editing ? 'readonly' : 'required'}>
+            ${editing
+              ? `<p class="hint">Le stock se modifie avec une entrée ou une sortie.</p><a href="stock-in.html?product=${encodeURIComponent(product.id)}">Enregistrer une entrée de stock</a>`
+              : '<p class="hint">Le stock initial sera enregistré dans l’historique.</p>'}
           </div>
           <div class="form-group">
             <label for="product-threshold">Seuil d’alerte</label>
@@ -237,13 +239,13 @@
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const name = nameInput.value.trim();
-      const quantity = Number(el.querySelector('#product-quantity').value);
+      const initialQuantity = Number(el.querySelector('#product-quantity').value);
       const threshold = Number(el.querySelector('#product-threshold').value);
       const cost = Number(costInput.value);
       const salePrice = Number(saleInput.value);
       if (!name || name.length > 120) return UI.warning('Saisissez un nom de produit valide.');
       if (!Number.isInteger(threshold) || threshold < 0 ||
-          !Number.isInteger(quantity) || quantity < 0 ||
+          !Number.isInteger(initialQuantity) || initialQuantity < 0 ||
           !Number.isFinite(cost) || cost < 0 ||
           !Number.isFinite(salePrice) || salePrice < 0) {
         return UI.warning('Vérifiez le seuil, les quantités et les prix saisis.');
@@ -262,55 +264,25 @@
         };
         if (editing) {
           const previousQuantity = Number(product.quantity) || 0;
-          const { data, error } = await db.from('products').update({ ...values, quantity })
+          const { data, error } = await db.from('products').update(values)
             .eq('id', product.id).eq('store_id', store.id).eq('quantity', previousQuantity)
             .select('id').maybeSingle();
           if (error) throw error;
           if (!data) throw new Error('Le produit est introuvable ou vous ne pouvez pas le modifier.');
-          if (quantity !== previousQuantity) {
-            const movement = {
-              store_id: store.id,
-              user_id: session.user.id,
-              product_name: name,
-              movement_type: quantity > previousQuantity ? 'in' : 'out',
-              quantity: Math.abs(quantity - previousQuantity),
-              reason: 'adjustment',
-            };
-            const { error: movementError } = await db.from('stock_movements').insert(movement);
-            if (movementError) {
-              const { data: rolledBack, error: rollbackError } = await db.from('products')
-                .update({
-                  name: product.name,
-                  sku: product.sku,
-                  category_id: product.category_id,
-                  alert_threshold: product.alert_threshold,
-                  purchase_price: product.purchase_price,
-                  sale_price: product.sale_price,
-                  quantity: previousQuantity,
-                })
-                .eq('id', product.id).eq('store_id', store.id).eq('quantity', quantity)
-                .select('id').maybeSingle();
-              if (rollbackError || !rolledBack) {
-                throw new Error(`L’ajustement n’a pas été enregistré et la quantité n’a pas pu être rétablie. Détail : ${movementError.message}`);
-              }
-              throw movementError;
-            }
-          }
         } else {
           const { data: created, error } = await db.from('products')
-            .insert({ ...values, store_id: store.id, quantity })
+            .insert({ ...values, store_id: store.id })
             .select('id').single();
           if (error) throw error;
           if (!created) throw new Error('Le produit n’a pas pu être créé.');
 
-          if (quantity > 0) {
-            const { error: movementError } = await db.from('stock_movements').insert({
-              store_id: store.id,
-              user_id: session.user.id,
-              product_name: name,
-              movement_type: 'in',
-              quantity,
-              reason: 'initial',
+          if (initialQuantity > 0) {
+            const { error: movementError } = await db.rpc('register_stock_in', {
+              p_product_id: created.id,
+              p_quantity: initialQuantity,
+              p_reason: 'initial',
+              p_supplier: null,
+              p_note: null,
             });
             if (movementError) {
               const { data: removed, error: rollbackError } = await db.from('products')
@@ -324,7 +296,7 @@
           }
         }
         close();
-        UI.success(editing ? 'Produit modifié.' : quantity > 0 ? 'Produit ajouté avec son stock initial.' : 'Produit ajouté.');
+        UI.success(editing ? 'Produit modifié.' : initialQuantity > 0 ? 'Produit ajouté avec son stock initial.' : 'Produit ajouté.');
         await reload();
       } catch (error) {
         UI.setLoading(button, false);
@@ -402,11 +374,10 @@
 
   async function renderMovement() {
     const incoming = page === 'stock-in';
-    const type = incoming ? 'in' : 'out';
     const title = incoming ? 'Entrée de stock' : 'Sortie de stock';
     const reasons = incoming
-      ? [['purchase', 'Achat / réception'], ['return', 'Retour client'], ['initial', 'Stock initial']]
-      : [['sale', 'Vente'], ['damaged', 'Produit endommagé'], ['loss', 'Perte'], ['personal', 'Retrait personnel']];
+      ? [['purchase', 'Achat / réception'], ['return', 'Retour client'], ['initial', 'Stock initial'], ['adjustment', 'Ajustement']]
+      : [['sale', 'Vente'], ['damaged', 'Produit endommagé'], ['loss', 'Perte'], ['personal', 'Retrait personnel'], ['adjustment', 'Ajustement']];
     content.innerHTML = `${header()}
       <div class="grid grid-main">
         <section class="card">
@@ -425,10 +396,13 @@
               <label for="movement-reason">Motif</label>
               <select class="select" id="movement-reason" required>${reasons.map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select>
             </div>
-            <div class="form-group hidden" id="sale-price-group">
-              <label for="movement-sale-price">Prix de vente réel par unité</label>
-              <input class="input" id="movement-sale-price" type="number" min="0" step="0.01">
-              <p class="hint">Prérempli avec le prix de vente du produit; modifiez-le si nécessaire.</p>
+            ${incoming ? `<div class="form-group">
+              <label for="movement-supplier">Fournisseur <span class="optional">(facultatif)</span></label>
+              <input class="input" id="movement-supplier" maxlength="120">
+            </div>` : ''}
+            <div class="form-group">
+              <label for="movement-note">Note <span class="optional">(facultatif)</span></label>
+              <textarea class="textarea" id="movement-note" maxlength="500"></textarea>
             </div>
             <button class="btn ${incoming ? 'btn-primary' : 'btn-danger'} btn-block" id="save-movement" type="submit">Enregistrer ${incoming ? 'l’entrée' : 'la sortie'}</button>
           </form>
@@ -444,25 +418,18 @@
     try {
       const products = await getProducts();
       const select = document.getElementById('movement-product');
-      const quantityInput = document.getElementById('movement-quantity');
       const reasonSelect = document.getElementById('movement-reason');
-      const salePriceGroup = document.getElementById('sale-price-group');
-      const salePriceInput = document.getElementById('movement-sale-price');
       select.innerHTML = `<option value="">Choisir un produit</option>${products.map((product) =>
         `<option value="${esc(product.id)}">${esc(product.name)} — ${Utils.formatNumber(product.quantity)} en stock</option>`
       ).join('')}`;
+      const requestedProductId = Utils.getParam('product');
+      if (products.some((product) => product.id === requestedProductId)) select.value = requestedProductId;
       const quantityText = document.getElementById('current-quantity');
       const refreshProductFields = () => {
         const product = products.find((item) => item.id === select.value);
         quantityText.textContent = product ? `Stock actuel : ${Utils.formatNumber(product.quantity)}` : '';
-        quantityInput.max = !incoming && product ? String(Number(product.quantity) || 0) : '';
-        const sale = !incoming && reasonSelect.value === 'sale';
-        salePriceGroup.classList.toggle('hidden', !sale);
-        salePriceInput.required = sale;
-        salePriceInput.value = sale && product && product.sale_price != null ? String(product.sale_price) : '';
       };
       select.addEventListener('change', refreshProductFields);
-      reasonSelect.addEventListener('change', refreshProductFields);
       refreshProductFields();
       if (!products.length) {
         select.disabled = true;
@@ -475,51 +442,24 @@
         const product = products.find((item) => item.id === select.value);
         const amount = Number(document.getElementById('movement-quantity').value);
         const reason = reasonSelect.value;
-        const salePrice = Number(salePriceInput.value);
+        const supplier = incoming ? document.getElementById('movement-supplier').value.trim() : '';
+        const note = document.getElementById('movement-note').value.trim();
         if (!product) return UI.warning('Sélectionnez un produit.');
         if (!Number.isInteger(amount) || amount <= 0) return UI.warning('La quantité doit être un nombre entier positif.');
-        if (!incoming && reason === 'sale' && (!Number.isFinite(salePrice) || salePrice < 0)) {
-          return UI.warning('Saisissez un prix de vente réel valide.');
-        }
-        const oldQuantity = Number(product.quantity) || 0;
-        if (!incoming && amount > oldQuantity) return UI.warning('La quantité demandée dépasse le stock disponible.');
-        const newQuantity = incoming ? oldQuantity + amount : oldQuantity - amount;
         const button = document.getElementById('save-movement');
         UI.setLoading(button, true, 'Enregistrement...');
         try {
-          const { data: updated, error: updateError } = await db.from('products')
-            .update({ quantity: newQuantity })
-            .eq('id', product.id).eq('store_id', store.id).eq('quantity', oldQuantity)
-            .select('id').maybeSingle();
-          if (updateError) throw updateError;
-          if (!updated) throw new Error('Le stock a changé entre-temps. Actualisez la page et réessayez.');
-
-          const movement = {
-            store_id: store.id,
-            user_id: session.user.id,
-            product_name: product.name,
-            movement_type: type,
-            quantity: amount,
-            reason,
+          const args = {
+            p_product_id: product.id,
+            p_quantity: amount,
+            p_reason: reason,
+            p_note: note || null,
           };
-          if (!incoming && reason === 'sale') {
-            movement.unit_sale_price = salePrice;
-            movement.unit_cost_price = Number(product.purchase_price) || 0;
-          }
-          const { error: movementError } = await db.from('stock_movements').insert(movement);
-          if (movementError) {
-            const { data: rolledBack, error: rollbackError } = await db.from('products')
-              .update({ quantity: oldQuantity })
-              .eq('id', product.id).eq('store_id', store.id).eq('quantity', newQuantity)
-              .select('id').maybeSingle();
-            if (rollbackError || !rolledBack) {
-              throw new Error(`Le mouvement n’a pas été enregistré et le stock n’a pas pu être rétabli. Détail : ${movementError.message}`);
-            }
-            throw movementError;
-          }
+          if (incoming) args.p_supplier = supplier || null;
+          const { error } = await db.rpc(incoming ? 'register_stock_in' : 'register_stock_out', args);
+          if (error) throw error;
           UI.success(`${incoming ? 'Entrée' : 'Sortie'} enregistrée.`);
-          event.target.reset();
-          quantityText.textContent = '';
+          document.getElementById('movement-form').reset();
           await renderMovement();
         } catch (error) {
           UI.showError(error);
