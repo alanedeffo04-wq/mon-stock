@@ -1,0 +1,73 @@
+/* =========================================================
+   MON STOCK by NEXORA : base.css
+   Variables, reset, typographie
+   ========================================================= */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+:root {
+  /* Couleurs de marque */
+  --navy:        #0B1B3F;
+  --blue:        #1D4ED8;
+  --blue-light:  #3B82F6;
+  --blue-soft:   #EFF4FF;
+
+  /* Neutres */
+  --bg:          #F6F8FC;
+  --surface:     #FFFFFF;
+  --border:      #E4E9F2;
+  --text:        #0F172A;
+  --text-muted:  #64748B;
+
+  /* États */
+  --success:     #16A34A;
+  --success-bg:  #E8F7EE;
+  --warning:     #D97706;
+  --warning-bg:  #FEF3E2;
+  --danger:      #DC2626;
+  --danger-bg:   #FDECEC;
+
+  /* Forme */
+  --radius:      12px;
+  --radius-sm:   8px;
+  --shadow:      0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-md:   0 4px 16px rgba(15, 23, 42, 0.08);
+
+  /* Layout */
+  --sidebar-w:   250px;
+  --topbar-h:    64px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+}
+
+h1, h2, h3, h4 { margin: 0; color: var(--navy); line-height: 1.25; }
+h1 { font-size: 1.6rem; font-weight: 700; }
+h2 { font-size: 1.25rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p  { margin: 0; }
+
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+img { max-width: 100%; display: block; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+.hidden { display: none !important; }
+.text-muted { color: var(--text-muted); }
+.text-right { text-align: right; }
+
+/* Icônes Lucide */
+[data-lucide], .lucide { width: 18px; height: 18px; stroke-width: 2; flex-shrink: 0; }

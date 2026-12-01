@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configurer ma boutique | MON STOCK</title>
+  <link rel="icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="shortcut icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="components.css">
+</head>
+<body>
+  <main class="auth-page">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="./logo.svg" alt="MON STOCK">
+        <h1>Configurez votre boutique</h1>
+        <p>Quelques informations pour commencer.</p>
+      </div>
+
+      <div id="message"></div>
+
+      <form id="store-form" novalidate>
+        <div class="form-group">
+          <label for="store-name">Nom de la boutique</label>
+          <input class="input" id="store-name" type="text" required>
+        </div>
+
+        <div class="form-group">
+          <label for="business-type">Type d'activité</label>
+          <select class="select" id="business-type">
+            <option value="Accessoires">Accessoires</option>
+            <option value="Téléphones et électronique">Téléphones et électronique</option>
+            <option value="Vêtements et chaussures">Vêtements et chaussures</option>
+            <option value="Alimentation">Alimentation</option>
+            <option value="Cosmétique et beauté">Cosmétique et beauté</option>
+            <option value="Quincaillerie">Quincaillerie</option>
+            <option value="Autre">Autre</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="country">Pays</label>
+            <select class="select" id="country">
+              <option value="Cameroun" data-cur="XAF">Cameroun</option>
+              <option value="Côte d'Ivoire" data-cur="XOF">Côte d'Ivoire</option>
+              <option value="Sénégal" data-cur="XOF">Sénégal</option>
+              <option value="Bénin" data-cur="XOF">Bénin</option>
+              <option value="Togo" data-cur="XOF">Togo</option>
+              <option value="Burkina Faso" data-cur="XOF">Burkina Faso</option>
+              <option value="Mali" data-cur="XOF">Mali</option>
+              <option value="Gabon" data-cur="XAF">Gabon</option>
+              <option value="Congo" data-cur="XAF">Congo</option>
+              <option value="RD Congo" data-cur="CDF">RD Congo</option>
+              <option value="Guinée" data-cur="GNF">Guinée</option>
+              <option value="Maroc" data-cur="MAD">Maroc</option>
+              <option value="France" data-cur="EUR">France</option>
+              <option value="Autre" data-cur="EUR">Autre</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="currency">Devise</label>
+            <select class="select" id="currency">
+              <option value="XAF">FCFA (XAF)</option>
+              <option value="XOF">FCFA (XOF)</option>
+              <option value="EUR">Euro (EUR)</option>
+              <option value="USD">Dollar (USD)</option>
+              <option value="MAD">Dirham (MAD)</option>
+              <option value="GNF">Franc guinéen (GNF)</option>
+              <option value="CDF">Franc congolais (CDF)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="phone">Téléphone <span class="optional">(facultatif)</span></label>
+          <input class="input" id="phone" type="tel" autocomplete="tel">
+        </div>
+
+        <button class="btn btn-primary btn-block" id="submit-btn" type="submit">Terminer</button>
+      </form>
+
+      <p class="auth-footer"><a href="#" id="logout">Se déconnecter</a></p>
+    </div>
+  </main>
+
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <script src="supabaseClient.js"></script>
+  <script src="utils.js"></script>
+  <script src="ui.js"></script>
+  <script src="auth.js"></script>
+  <script>
+    const form = document.getElementById('store-form');
+    const msg = document.getElementById('message');
+    const btn = document.getElementById('submit-btn');
+    let session;
+
+    (async () => {
+      session = await Auth.requireAuth();
+      if (!session) return;
+      const store = await Auth.getStore(true);
+      if (store) window.location.replace('dashboard.html');
+    })();
+
+    // La devise suit le pays (modifiable)
+    form.country.addEventListener('change', () => {
+      form.currency.value = form.country.selectedOptions[0].dataset.cur;
+    });
+    form.currency.value = form.country.selectedOptions[0].dataset.cur;
+
+    document.getElementById('logout').addEventListener('click', (e) => {
+      e.preventDefault();
+      Auth.signOut();
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      msg.innerHTML = '';
+      const storeName = form['store-name'].value.trim();
+      if (!storeName) {
+        msg.innerHTML = '<div class="form-error">Entrez le nom de votre boutique.</div>';
+        return;
+      }
+
+      UI.setLoading(btn, true, 'Enregistrement...');
+      try {
+        const { error } = await db.from('stores').insert({
+          owner_id: session.user.id,
+          store_name: storeName,
+          business_type: form['business-type'].value,
+          country: form.country.value,
+          currency: form.currency.value,
+          phone: form.phone.value.trim() || null,
+        });
+        if (error) throw error;
+        window.location.replace('dashboard.html');
+      } catch (err) {
+        msg.innerHTML = `<div class="form-error">${Utils.esc(UI.friendlyError(err))}</div>`;
+        UI.setLoading(btn, false);
+      }
+    });
+  </script>
+</body>
+</html>
