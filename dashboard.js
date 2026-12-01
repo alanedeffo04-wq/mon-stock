@@ -22,6 +22,7 @@
     </div>
 
     <div class="grid grid-4" id="stats">${UI.loadingBlock()}</div>
+    <p class="hint" id="pricing-note"></p>
 
     <div class="grid grid-main mt-16">
       <div class="card">
@@ -60,21 +61,46 @@
       // Produits
       const { data: products, error: e1 } = await db
         .from('products')
-        .select('id, name, quantity, purchase_price, alert_threshold')
+        .select('id, name, quantity, purchase_price, sale_price, alert_threshold')
         .eq('store_id', store.id);
       if (e1) throw e1;
+
+      const { data: recentSales, error: e2 } = await db
+        .from('stock_movements')
+        .select('quantity, unit_sale_price, unit_cost_price')
+        .eq('store_id', store.id)
+        .eq('movement_type', 'out')
+        .eq('reason', 'sale')
+        .gte('created_at', Utils.daysAgo(29).toISOString());
+      if (e2) throw e2;
 
       const productRows = products || [];
       const totalProducts = productRows.length;
       const totalUnits = productRows.reduce((s, p) => s + (Number(p.quantity) || 0), 0);
       const stockValue = productRows.reduce((s, p) => s + (Number(p.quantity) || 0) * (Number(p.purchase_price) || 0), 0);
+      const pricedProducts = productRows.filter((p) => p.sale_price !== null && p.sale_price !== undefined);
+      const resaleValue = pricedProducts.reduce((s, p) => s + (Number(p.quantity) || 0) * (Number(p.sale_price) || 0), 0);
+      const potentialProfit = pricedProducts.reduce((s, p) =>
+        s + (Number(p.quantity) || 0) * ((Number(p.sale_price) || 0) - (Number(p.purchase_price) || 0)), 0);
+      const realizedProfit = (recentSales || []).reduce((sum, movement) => {
+        if (movement.unit_sale_price == null || movement.unit_cost_price == null) return sum;
+        return sum + (Number(movement.quantity) || 0) *
+          (Number(movement.unit_sale_price) - Number(movement.unit_cost_price));
+      }, 0);
       const alerts = productRows.filter((p) => (Number(p.quantity) || 0) <= (Number(p.alert_threshold) || 0));
 
       document.getElementById('stats').innerHTML = `
         ${statCard('package', 'Produits', Utils.formatNumber(totalProducts))}
         ${statCard('boxes', 'Unités en stock', Utils.formatNumber(totalUnits))}
-        ${statCard('wallet', 'Valeur du stock', Utils.formatMoney(stockValue, cur), 'ok')}
+        ${statCard('wallet', 'Valeur du stock (achat)', Utils.formatMoney(stockValue, cur), 'ok')}
+        ${statCard('shopping-cart', 'Valeur de vente estimée', pricedProducts.length ? Utils.formatMoney(resaleValue, cur) : 'À renseigner')}
+        ${statCard('trending-up', 'Bénéfice potentiel du stock', pricedProducts.length ? Utils.formatMoney(potentialProfit, cur) : 'À renseigner', 'ok')}
+        ${statCard('circle-dollar-sign', 'Bénéfice réalisé (30 jours)', Utils.formatMoney(realizedProfit, cur), 'ok')}
         ${statCard('triangle-alert', 'Stock faible / rupture', Utils.formatNumber(alerts.length), 'warn')}`;
+      const unpricedCount = totalProducts - pricedProducts.length;
+      document.getElementById('pricing-note').textContent = unpricedCount
+        ? `Valeurs de vente calculées sur ${pricedProducts.length} produit(s); ${unpricedCount} sans prix de vente sont exclus.`
+        : 'Bénéfice potentiel estimé sur le stock actuel; les anciennes ventes sans prix enregistré ne sont pas incluses dans le bénéfice réalisé.';
 
       renderAlerts(alerts);
       await Promise.all([renderRecent(), renderChart()]);
@@ -116,7 +142,7 @@
     const box = document.getElementById('recent');
     const { data, error } = await db
       .from('stock_movements')
-      .select('product_name, movement_type, quantity, reason, created_at, user_id, profiles:user_id(full_name)')
+      .select('product_name, movement_type, quantity, reason, created_at, user_id, unit_sale_price, unit_cost_price, profiles:user_id(full_name)')
       .eq('store_id', store.id)
       .order('created_at', { ascending: false })
       .limit(8);
@@ -132,12 +158,15 @@
     }
     box.innerHTML = `
       <div class="table-wrap"><table class="table">
-        <thead><tr><th>Produit</th><th>Type</th><th>Quantité</th><th>Date</th><th>Utilisateur</th></tr></thead>
+        <thead><tr><th>Produit</th><th>Type</th><th>Quantité</th><th>Bénéfice réalisé</th><th>Date</th><th>Utilisateur</th></tr></thead>
         <tbody>${data.map((m) => `
           <tr>
             <td>${Utils.esc(m.product_name)}</td>
             <td><span class="badge ${m.movement_type === 'in' ? 'badge-in' : 'badge-out'}">${m.movement_type === 'in' ? 'Entrée' : 'Sortie'}</span></td>
             <td>${m.movement_type === 'in' ? '+' : '-'}${m.quantity}</td>
+            <td>${m.reason === 'sale' && m.unit_sale_price != null && m.unit_cost_price != null
+              ? Utils.formatMoney((Number(m.unit_sale_price) - Number(m.unit_cost_price)) * Number(m.quantity), cur)
+              : '—'}</td>
             <td>${Utils.formatDateTime(m.created_at)}</td>
             <td>${Utils.esc(m.profiles?.full_name || '')}</td>
           </tr>`).join('')}
@@ -167,7 +196,7 @@
       labels.push(d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' }));
       ins.push(0); outs.push(0);
     }
-    data.forEach((m) => {
+    (data || []).forEach((m) => {
       const i = index[Utils.toInputDate(m.created_at)];
       if (i === undefined) return;
       if (m.movement_type === 'in') ins[i] += m.quantity; else outs[i] += m.quantity;

@@ -25,6 +25,15 @@
   const content = document.getElementById('content');
   const currency = store.currency || 'XOF';
   const esc = Utils.esc;
+  const hasSalePrice = (product) => product.sale_price !== null && product.sale_price !== undefined &&
+    product.sale_price !== '' && Number.isFinite(Number(product.sale_price));
+
+  function realizedProfit(movement) {
+    if (movement.reason !== 'sale' || movement.movement_type !== 'out' ||
+        movement.unit_sale_price == null || movement.unit_cost_price == null) return null;
+    return (Number(movement.unit_sale_price) - Number(movement.unit_cost_price)) *
+      (Number(movement.quantity) || 0);
+  }
 
   function header(actions = '') {
     return `<div class="page-header">
@@ -35,7 +44,7 @@
 
   async function getProducts() {
     const { data, error } = await db.from('products')
-      .select('id, name, sku, quantity, purchase_price, alert_threshold, category_id, created_at')
+      .select('id, name, sku, quantity, purchase_price, sale_price, alert_threshold, category_id, created_at')
       .eq('store_id', store.id)
       .order('name');
     if (error) throw error;
@@ -54,6 +63,24 @@
   function statusBadge(product) {
     const status = Utils.stockStatus(Number(product.quantity) || 0, Number(product.alert_threshold) || 0);
     return `<span class="badge ${status.badge}">${status.label}</span>`;
+  }
+
+  function generateProductReference(products) {
+    const existing = new Set(products.map((product) => (product.sku || '').toLocaleUpperCase('fr')));
+    const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    for (let attempt = 0; attempt < 20; attempt++) {
+      let suffix;
+      if (window.crypto && window.crypto.getRandomValues) {
+        const values = new Uint32Array(1);
+        window.crypto.getRandomValues(values);
+        suffix = values[0].toString(36).toUpperCase().padStart(7, '0').slice(-7);
+      } else {
+        suffix = Math.random().toString(36).slice(2, 9).toUpperCase().padEnd(7, '0');
+      }
+      const reference = `MS-${date}-${suffix}`;
+      if (!existing.has(reference)) return reference;
+    }
+    throw new Error('Impossible de générer une référence unique. Réessayez.');
   }
 
   async function renderProducts() {
@@ -93,13 +120,15 @@
           return;
         }
         list.innerHTML = `<div class="table-wrap"><table class="table">
-          <thead><tr><th>Produit</th><th>Catégorie</th><th>Stock</th><th>Seuil</th><th>Coût unitaire</th><th>État</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>Produit</th><th>Catégorie</th><th>Stock</th><th>Seuil</th><th>Prix d’achat</th><th>Prix de vente</th><th>Marge unitaire</th><th>État</th><th><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>${rows.map((product) => `<tr>
             <td><strong>${esc(product.name)}</strong>${product.sku ? `<div class="hint">${esc(product.sku)}</div>` : ''}</td>
             <td>${esc(categoryNames.get(product.category_id) || '—')}</td>
             <td>${Utils.formatNumber(product.quantity)}</td>
             <td>${Utils.formatNumber(product.alert_threshold)}</td>
             <td>${Utils.formatMoney(product.purchase_price, currency)}</td>
+            <td>${product.sale_price == null ? '—' : Utils.formatMoney(product.sale_price, currency)}</td>
+            <td>${product.sale_price == null ? '—' : Utils.formatMoney(Number(product.sale_price) - Number(product.purchase_price), currency)}</td>
             <td>${statusBadge(product)}</td>
             <td><div class="row-actions">
               <button class="btn btn-ghost btn-sm" type="button" data-edit="${esc(product.id)}" aria-label="Modifier ${esc(product.name)}"><i data-lucide="pencil"></i></button>
@@ -134,6 +163,7 @@
 
   function openProductForm(product, categories, products, reload) {
     const editing = Boolean(product);
+    const reference = product?.sku || generateProductReference(products);
     const categoryOptions = categories.map((category) =>
       `<option value="${esc(category.id)}" ${product?.category_id === category.id ? 'selected' : ''}>${esc(category.name)}</option>`
     ).join('');
@@ -146,28 +176,37 @@
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label for="product-sku">Référence <span class="optional">(facultatif)</span></label>
-            <input class="input" id="product-sku" maxlength="60" value="${esc(product?.sku || '')}">
+            <label for="product-sku">Référence automatique</label>
+            <input class="input" id="product-sku" value="${esc(reference)}" readonly>
           </div>
           <div class="form-group">
             <label for="product-category">Catégorie</label>
             <select class="select" id="product-category"><option value="">Sans catégorie</option>${categoryOptions}</select>
+            <button class="btn btn-ghost btn-sm" id="add-category-inline" type="button">+ Créer une catégorie</button>
+            ${categories.length ? '' : '<p class="hint">Aucune catégorie n’existe encore. Vous pouvez en créer une ici.</p>'}
           </div>
         </div>
         <div class="form-row">
           <div class="form-group">
             <label for="product-quantity">Stock actuel</label>
-            <input class="input" id="product-quantity" type="number" value="${Number(product?.quantity) || 0}" disabled>
-            <p class="hint">${editing ? 'Utilisez une entrée ou une sortie pour modifier le stock.' : 'Le produit sera créé à 0. Enregistrez ensuite une entrée de stock.'}</p>
+            <input class="input" id="product-quantity" type="number" min="0" step="1" value="${Number(product?.quantity) || 0}" ${editing ? 'disabled' : 'required'}>
+            <p class="hint">${editing ? 'Utilisez une entrée ou une sortie pour modifier le stock.' : 'Le stock initial sera ajouté à l’historique.'}</p>
           </div>
           <div class="form-group">
             <label for="product-threshold">Seuil d’alerte</label>
             <input class="input" id="product-threshold" type="number" min="0" step="1" value="${Number(product?.alert_threshold) || 0}" required>
           </div>
         </div>
-        <div class="form-group">
-          <label for="product-cost">Coût unitaire</label>
-          <input class="input" id="product-cost" type="number" min="0" step="0.01" value="${Number(product?.purchase_price) || 0}" required>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="product-cost">Prix d’achat unitaire</label>
+            <input class="input" id="product-cost" type="number" min="0" step="0.01" value="${Number(product?.purchase_price) || 0}" required>
+          </div>
+          <div class="form-group">
+            <label for="product-sale">Prix de vente unitaire</label>
+            <input class="input" id="product-sale" type="number" min="0" step="0.01" value="${product?.sale_price == null ? '' : Number(product.sale_price)}" required>
+            <p class="hint" id="unit-margin"></p>
+          </div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" type="button" data-cancel>Annuler</button>
@@ -176,20 +215,38 @@
       </form>`);
     const form = el.querySelector('#product-form');
     const nameInput = el.querySelector('#product-name');
+    const categorySelect = el.querySelector('#product-category');
+    const costInput = el.querySelector('#product-cost');
+    const saleInput = el.querySelector('#product-sale');
+    const marginHint = el.querySelector('#unit-margin');
+    const refreshMargin = () => {
+      const cost = Number(costInput.value);
+      const sale = Number(saleInput.value);
+      marginHint.textContent = costInput.value !== '' && saleInput.value !== '' &&
+        Number.isFinite(cost) && Number.isFinite(sale)
+        ? `Marge brute unitaire estimée : ${Utils.formatMoney(sale - cost, currency)}`
+        : '';
+    };
     nameInput.focus();
+    costInput.addEventListener('input', refreshMargin);
+    saleInput.addEventListener('input', refreshMargin);
+    refreshMargin();
     el.querySelector('[data-cancel]').addEventListener('click', close);
+    el.querySelector('#add-category-inline').addEventListener('click', () =>
+      openInlineCategoryForm(categories, categorySelect));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const name = nameInput.value.trim();
-      const sku = el.querySelector('#product-sku').value.trim();
+      const quantity = Number(el.querySelector('#product-quantity').value);
       const threshold = Number(el.querySelector('#product-threshold').value);
-      const cost = Number(el.querySelector('#product-cost').value);
+      const cost = Number(costInput.value);
+      const salePrice = Number(saleInput.value);
       if (!name || name.length > 120) return UI.warning('Saisissez un nom de produit valide.');
       if (!Number.isInteger(threshold) || threshold < 0 ||
-          !Number.isFinite(cost) || cost < 0) return UI.warning('Vérifiez le seuil et le coût saisis.');
-      if (sku && products.some((item) => item.id !== product?.id &&
-          (item.sku || '').trim().toLocaleLowerCase('fr') === sku.toLocaleLowerCase('fr'))) {
-        return UI.warning('Cette référence existe déjà dans votre boutique.');
+          (!editing && (!Number.isInteger(quantity) || quantity < 0)) ||
+          !Number.isFinite(cost) || cost < 0 ||
+          !Number.isFinite(salePrice) || salePrice < 0) {
+        return UI.warning('Vérifiez le seuil, les quantités et les prix saisis.');
       }
 
       const button = el.querySelector('#save-product');
@@ -197,21 +254,95 @@
       try {
         const values = {
           name,
-          sku: sku || null,
-          category_id: el.querySelector('#product-category').value || null,
+          sku: reference,
+          category_id: categorySelect.value || null,
           alert_threshold: threshold,
           purchase_price: cost,
+          sale_price: salePrice,
         };
-        let query = editing
-          ? db.from('products').update(values).eq('id', product.id).eq('store_id', store.id)
-          : db.from('products').insert({ ...values, store_id: store.id, quantity: 0 });
-        if (editing) query = query.select('id').maybeSingle();
-        const { data, error } = await query;
-        if (error) throw error;
-        if (editing && !data) throw new Error('Le produit est introuvable ou vous ne pouvez pas le modifier.');
+        if (editing) {
+          const { data, error } = await db.from('products').update(values)
+            .eq('id', product.id).eq('store_id', store.id).select('id').maybeSingle();
+          if (error) throw error;
+          if (!data) throw new Error('Le produit est introuvable ou vous ne pouvez pas le modifier.');
+        } else {
+          const { data: created, error } = await db.from('products')
+            .insert({ ...values, store_id: store.id, quantity })
+            .select('id').single();
+          if (error) throw error;
+          if (!created) throw new Error('Le produit n’a pas pu être créé.');
+
+          if (quantity > 0) {
+            const { error: movementError } = await db.from('stock_movements').insert({
+              store_id: store.id,
+              user_id: session.user.id,
+              product_name: name,
+              movement_type: 'in',
+              quantity,
+              reason: 'initial',
+            });
+            if (movementError) {
+              const { data: removed, error: rollbackError } = await db.from('products')
+                .delete().eq('id', created.id).eq('store_id', store.id)
+                .select('id').maybeSingle();
+              if (rollbackError || !removed) {
+                throw new Error(`Le produit a été créé, mais son mouvement initial n’a pas été enregistré et le produit n’a pas pu être annulé. Détail : ${movementError.message}`);
+              }
+              throw movementError;
+            }
+          }
+        }
         close();
-        UI.success(editing ? 'Produit modifié.' : 'Produit ajouté.');
+        UI.success(editing ? 'Produit modifié.' : quantity > 0 ? 'Produit ajouté avec son stock initial.' : 'Produit ajouté.');
         await reload();
+      } catch (error) {
+        UI.setLoading(button, false);
+        UI.showError(error);
+      }
+    });
+  }
+
+  function openInlineCategoryForm(categories, categorySelect) {
+    const { el, close } = UI.modal(`
+      <div class="modal-header"><h3>Nouvelle catégorie</h3></div>
+      <form id="inline-category-form">
+        <div class="form-group">
+          <label for="inline-category-name">Nom de la catégorie</label>
+          <input class="input" id="inline-category-name" maxlength="60" required>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" type="button" data-cancel>Annuler</button>
+          <button class="btn btn-primary" id="save-inline-category" type="submit">Créer</button>
+        </div>
+      </form>`);
+    const input = el.querySelector('#inline-category-name');
+    input.focus();
+    el.querySelector('[data-cancel]').addEventListener('click', close);
+    el.querySelector('#inline-category-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const name = input.value.trim();
+      if (!name) return UI.warning('Entrez un nom de catégorie.');
+      if (categories.some((category) =>
+        category.name.trim().toLocaleLowerCase('fr') === name.toLocaleLowerCase('fr')
+      )) return UI.warning('Une catégorie porte déjà ce nom.');
+
+      const button = el.querySelector('#save-inline-category');
+      UI.setLoading(button, true, 'Création...');
+      try {
+        const { data, error } = await db.from('categories')
+          .insert({ store_id: store.id, name })
+          .select('id, name').single();
+        if (error) throw error;
+        if (!data) throw new Error('La catégorie n’a pas pu être créée.');
+        categories.push(data);
+        const option = new Option(data.name, data.id);
+        const before = Array.from(categorySelect.options).find((item) =>
+          item.value && item.text.localeCompare(data.name, 'fr') > 0
+        );
+        categorySelect.add(option, before || null);
+        categorySelect.value = data.id;
+        close();
+        UI.success('Catégorie créée et sélectionnée.');
       } catch (error) {
         UI.setLoading(button, false);
         UI.showError(error);
@@ -263,6 +394,11 @@
               <label for="movement-reason">Motif</label>
               <select class="select" id="movement-reason" required>${reasons.map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select>
             </div>
+            <div class="form-group hidden" id="sale-price-group">
+              <label for="movement-sale-price">Prix de vente réel par unité</label>
+              <input class="input" id="movement-sale-price" type="number" min="0" step="0.01">
+              <p class="hint">Prérempli avec le prix de vente du produit; modifiez-le si nécessaire.</p>
+            </div>
             <button class="btn ${incoming ? 'btn-primary' : 'btn-danger'} btn-block" id="save-movement" type="submit">Enregistrer ${incoming ? 'l’entrée' : 'la sortie'}</button>
           </form>
         </section>
@@ -278,15 +414,25 @@
       const products = await getProducts();
       const select = document.getElementById('movement-product');
       const quantityInput = document.getElementById('movement-quantity');
+      const reasonSelect = document.getElementById('movement-reason');
+      const salePriceGroup = document.getElementById('sale-price-group');
+      const salePriceInput = document.getElementById('movement-sale-price');
       select.innerHTML = `<option value="">Choisir un produit</option>${products.map((product) =>
         `<option value="${esc(product.id)}">${esc(product.name)} — ${Utils.formatNumber(product.quantity)} en stock</option>`
       ).join('')}`;
       const quantityText = document.getElementById('current-quantity');
-      select.addEventListener('change', () => {
+      const refreshProductFields = () => {
         const product = products.find((item) => item.id === select.value);
         quantityText.textContent = product ? `Stock actuel : ${Utils.formatNumber(product.quantity)}` : '';
         quantityInput.max = !incoming && product ? String(Number(product.quantity) || 0) : '';
-      });
+        const sale = !incoming && reasonSelect.value === 'sale';
+        salePriceGroup.classList.toggle('hidden', !sale);
+        salePriceInput.required = sale;
+        salePriceInput.value = sale && product && product.sale_price != null ? String(product.sale_price) : '';
+      };
+      select.addEventListener('change', refreshProductFields);
+      reasonSelect.addEventListener('change', refreshProductFields);
+      refreshProductFields();
       if (!products.length) {
         select.disabled = true;
         document.getElementById('save-movement').disabled = true;
@@ -297,8 +443,13 @@
         event.preventDefault();
         const product = products.find((item) => item.id === select.value);
         const amount = Number(document.getElementById('movement-quantity').value);
+        const reason = reasonSelect.value;
+        const salePrice = Number(salePriceInput.value);
         if (!product) return UI.warning('Sélectionnez un produit.');
         if (!Number.isInteger(amount) || amount <= 0) return UI.warning('La quantité doit être un nombre entier positif.');
+        if (!incoming && reason === 'sale' && (!Number.isFinite(salePrice) || salePrice < 0)) {
+          return UI.warning('Saisissez un prix de vente réel valide.');
+        }
         const oldQuantity = Number(product.quantity) || 0;
         if (!incoming && amount > oldQuantity) return UI.warning('La quantité demandée dépasse le stock disponible.');
         const newQuantity = incoming ? oldQuantity + amount : oldQuantity - amount;
@@ -312,14 +463,19 @@
           if (updateError) throw updateError;
           if (!updated) throw new Error('Le stock a changé entre-temps. Actualisez la page et réessayez.');
 
-          const { error: movementError } = await db.from('stock_movements').insert({
+          const movement = {
             store_id: store.id,
             user_id: session.user.id,
             product_name: product.name,
             movement_type: type,
             quantity: amount,
-            reason: document.getElementById('movement-reason').value,
-          });
+            reason,
+          };
+          if (!incoming && reason === 'sale') {
+            movement.unit_sale_price = salePrice;
+            movement.unit_cost_price = Number(product.purchase_price) || 0;
+          }
+          const { error: movementError } = await db.from('stock_movements').insert(movement);
           if (movementError) {
             const { data: rolledBack, error: rollbackError } = await db.from('products')
               .update({ quantity: oldQuantity })
@@ -377,7 +533,7 @@
 
   async function getMovements({ limit = 500, from = '', to = '' } = {}) {
     let query = db.from('stock_movements')
-      .select('product_name, movement_type, quantity, reason, created_at')
+      .select('product_name, movement_type, quantity, reason, created_at, unit_sale_price, unit_cost_price')
       .eq('store_id', store.id)
       .order('created_at', { ascending: false })
       .limit(limit);
@@ -397,14 +553,16 @@
       actionHref: 'stock-in.html',
     });
     return `<div class="table-wrap"><table class="table">
-      <thead><tr><th>Produit</th><th>Type</th><th>Quantité</th><th>Motif</th><th>Date</th></tr></thead>
+      <thead><tr><th>Produit</th><th>Type</th><th>Quantité</th><th>Motif</th><th>Bénéfice réalisé</th><th>Date</th></tr></thead>
       <tbody>${rows.map((movement) => {
         const isIn = movement.movement_type === 'in';
+        const profit = realizedProfit(movement);
         return `<tr>
           <td><strong>${esc(movement.product_name || 'Produit')}</strong></td>
           <td><span class="badge ${isIn ? 'badge-in' : 'badge-out'}">${isIn ? 'Entrée' : 'Sortie'}</span></td>
           <td>${isIn ? '+' : '−'}${Utils.formatNumber(movement.quantity)}</td>
           <td>${esc(Utils.reasonLabel(movement.reason))}</td>
+          <td>${profit == null ? '—' : Utils.formatMoney(profit, currency)}</td>
           <td>${Utils.formatDateTime(movement.created_at)}</td>
         </tr>`;
       }).join('')}</tbody></table></div>`;
@@ -444,6 +602,7 @@
           Type: movement.movement_type === 'in' ? 'Entrée' : 'Sortie',
           Quantité: movement.quantity,
           Motif: Utils.reasonLabel(movement.reason),
+          'Bénéfice réalisé': realizedProfit(movement) == null ? '' : realizedProfit(movement),
           Date: Utils.formatDateTime(movement.created_at),
         })));
       });
@@ -466,16 +625,30 @@
       const totalUnits = products.reduce((sum, product) => sum + (Number(product.quantity) || 0), 0);
       const stockValue = products.reduce((sum, product) =>
         sum + (Number(product.quantity) || 0) * (Number(product.purchase_price) || 0), 0);
+      const pricedProducts = products.filter(hasSalePrice);
+      const resaleValue = pricedProducts.reduce((sum, product) =>
+        sum + (Number(product.quantity) || 0) * Number(product.sale_price), 0);
+      const potentialProfit = pricedProducts.reduce((sum, product) =>
+        sum + (Number(product.quantity) || 0) * (Number(product.sale_price) - (Number(product.purchase_price) || 0)), 0);
       const cutoff = Utils.daysAgo(29);
       const recent = movements.filter((movement) => new Date(movement.created_at) >= cutoff);
       const inCount = recent.filter((movement) => movement.movement_type === 'in')
         .reduce((sum, movement) => sum + (Number(movement.quantity) || 0), 0);
       const outCount = recent.filter((movement) => movement.movement_type === 'out')
         .reduce((sum, movement) => sum + (Number(movement.quantity) || 0), 0);
+      const realized30d = recent.reduce((sum, movement) => sum + (realizedProfit(movement) || 0), 0);
+      const unpricedCount = products.length - pricedProducts.length;
       document.getElementById('report-stats').innerHTML = `
         <div class="card stat-card"><div class="stat-icon"><i data-lucide="package"></i></div><div><div class="stat-label">Produits</div><div class="stat-value">${Utils.formatNumber(products.length)}</div></div></div>
         <div class="card stat-card"><div class="stat-icon ok"><i data-lucide="boxes"></i></div><div><div class="stat-label">Unités en stock</div><div class="stat-value">${Utils.formatNumber(totalUnits)}</div></div></div>
-        <div class="card stat-card"><div class="stat-icon warn"><i data-lucide="wallet"></i></div><div><div class="stat-label">Valeur du stock</div><div class="stat-value">${Utils.formatMoney(stockValue, currency)}</div></div></div>`;
+        <div class="card stat-card"><div class="stat-icon warn"><i data-lucide="wallet"></i></div><div><div class="stat-label">Valeur du stock (achat)</div><div class="stat-value">${Utils.formatMoney(stockValue, currency)}</div></div></div>
+        <div class="card stat-card"><div class="stat-icon"><i data-lucide="shopping-cart"></i></div><div><div class="stat-label">Valeur de vente estimée</div><div class="stat-value">${pricedProducts.length ? Utils.formatMoney(resaleValue, currency) : 'À renseigner'}</div></div></div>
+        <div class="card stat-card"><div class="stat-icon ok"><i data-lucide="trending-up"></i></div><div><div class="stat-label">Bénéfice potentiel du stock</div><div class="stat-value">${pricedProducts.length ? Utils.formatMoney(potentialProfit, currency) : 'À renseigner'}</div></div></div>
+        <div class="card stat-card"><div class="stat-icon ok"><i data-lucide="circle-dollar-sign"></i></div><div><div class="stat-label">Bénéfice réalisé (30 jours)</div><div class="stat-value">${Utils.formatMoney(realized30d, currency)}</div></div></div>`;
+      const pricingNote = unpricedCount
+        ? `Valeurs de vente calculées sur ${pricedProducts.length} produit(s); ${unpricedCount} sans prix de vente sont exclus.`
+        : 'Bénéfice réalisé calculé sur les ventes enregistrées avec leur prix réel; les anciennes ventes sans prix enregistré sont exclues.';
+      document.getElementById('report-stats').insertAdjacentHTML('afterend', `<p class="hint">${esc(pricingNote)}</p>`);
       const last30 = recent.slice(0, 50);
       document.getElementById('report-movements').innerHTML = `<div class="grid grid-2 report-totals">
         <div class="alert-item"><span>Entrées sur 30 jours</span><strong class="text-success">${Utils.formatNumber(inCount)}</strong></div>
@@ -489,7 +662,11 @@
           Quantité: product.quantity,
           Seuil: product.alert_threshold,
           'Coût unitaire': product.purchase_price,
+          'Prix de vente unitaire': product.sale_price == null ? '' : product.sale_price,
           'Valeur du stock': (Number(product.quantity) || 0) * (Number(product.purchase_price) || 0),
+          'Valeur de vente estimée': product.sale_price == null ? '' : (Number(product.quantity) || 0) * Number(product.sale_price),
+          'Bénéfice potentiel': product.sale_price == null ? '' :
+            (Number(product.quantity) || 0) * (Number(product.sale_price) - (Number(product.purchase_price) || 0)),
         })));
         if (!products.length) UI.warning('Aucun produit à exporter.');
       });
